@@ -1,0 +1,32 @@
+---
+import BaseHead from '../components/BaseHead.astro';
+import Header from '../components/Header.astro';
+import Footer from '../components/Footer.astro';
+---
+
+<html lang="de">
+  <head>
+    <BaseHead title="Impressum · Mago" description="Anbieterkennzeichnung und Kontakt für magoarsaev.com." />
+    <meta name="robots" content="noindex, follow" />
+  </head>
+  <body class="w-full max-w-screen-md mx-auto my-4 dark:bg-neutral-800 dark:text-neutral-300 transition-colors duration-300">
+    <Header />
+    <main class="px-4 flex flex-col gap-6 leading-relaxed">
+      <h1 class="text-3xl font-bold">Impressum</h1>
+      <section>
+        <h2 class="text-xl font-bold mb-3">Angaben gemäß § 5 DDG und § 18 Abs. 1 MStV</h2>
+        <p>Magomed Arsaev<br />
+          Freiberuflich tätig im Bereich Kunst · Pseudonym: Mago<br />
+          Kopernikusstraße 14<br />
+          30167 Hannover<br />
+          Deutschland</p>
+      </section>
+      <section>
+        <h2 class="text-xl font-bold mb-3">Kontakt</h2>
+        <p>E-Mail: <a class="underline" href="mailto:mrarsaev+art@gmail.com">mrarsaev@gmail.com</a><br />Telegram: <a class="underline" href="https://t.me/mago_dev">@mago_dev</a></p>
+      </section>
+      <p>Informationen zur Verarbeitung personenbezogener Daten stehen in der <a class="underline" href="/datenschutz">Datenschutzerklärung</a>.</p>
+    </main>
+    <Footer />
+  </body>
+</html>

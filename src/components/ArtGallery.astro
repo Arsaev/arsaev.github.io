@@ -1,0 +1,402 @@
+---
+const { artItems, selectedMedium = '', limit } = Astro.props;
+const mediums = [...new Set(artItems.map(art => art.data.medium))].sort();
+artItems.sort((a, b) => b.data.year - a.data.year || b.data.month - a.data.month);
+---
+<div id="gallery-controls" data-medium={selectedMedium} data-limit={limit}>
+  <div class="filter-row">
+    <details id="medium-filter">
+      <summary>Medium <span id="medium-count">All</span></summary>
+      <div class="medium-options">
+        <label for="medium-search">Search materials</label>
+        <input id="medium-search" type="search" placeholder="Search mediums…" autocomplete="off" />
+        <button type="button" id="clear-mediums">Clear selection</button>
+        <div id="medium-options">
+          {mediums.map(medium => <label class="medium-option"><input type="checkbox" value={medium} />{medium}</label>)}
+        </div>
+        <p id="no-mediums" hidden>No matching mediums.</p>
+      </div>
+    </details>
+    <label class="select-filter">Availability
+      <select id="art-status"><option value="">All paintings</option><option value="available">Available</option><option value="sold">Sold</option></select>
+    </label>
+    <label class="select-filter">Date
+      <select id="art-order"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
+    </label>
+    <button type="button" id="private-toggle">Unlock private</button>
+  </div>
+  <form id="private-form" hidden>
+    <label for="private-password">Private collection password</label>
+    <div class="password-row"><input id="private-password" type="password" autocomplete="current-password" required /><button type="submit">Unlock</button></div>
+    <p id="private-message" role="status"></p>
+  </form>
+  <p id="gallery-count" class="text-sm text-gray-500" aria-live="polite"></p>
+</div>
+<section class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8" id="art-gallery">
+  {artItems.map(art => (
+    <div class="relative group art-card" hidden={art.data.visibility === 'private'} data-art={JSON.stringify(art.data)}>
+      <img src={art.data.visibility === 'private' ? undefined : art.data.heroImage} data-src={art.data.heroImage} alt={art.data.name} class="w-full h-auto object-contain rounded shadow-lg cursor-pointer art-image" loading="lazy" data-art={JSON.stringify(art.data)} />
+      <div class="mt-2">
+        <h2 class="text-xl font-semibold">{art.data.name}</h2>
+        <p class="text-sm text-gray-500">{art.data.medium} • {art.data.year}/{art.data.month}</p>
+        <p class="text-md font-semibold">{art.data.status}</p>
+ 
+      </div>
+    </div>
+  ))}
+</section>
+
+<dialog id="softbox" aria-label="Painting details" class="bg-transparent p-0 w-11/12 max-w-5xl dark:text-neutral-300">
+  <div class="viewer-close-row">
+    <button type="button" id="softbox-close" aria-label="Close painting">&times;</button>
+  </div>
+  <div class="bg-white dark:bg-neutral-900 rounded-lg shadow-2xl w-full overflow-auto" style="max-height: calc(95dvh - 3.25rem);">
+    <div class="viewer-toolbar bg-white dark:bg-neutral-900">
+      <nav class="painting-navigation" aria-label="Browse paintings">
+        <button type="button" id="painting-previous" aria-label="Previous painting">Previous</button>
+        <p id="painting-position" class="text-sm" aria-live="polite"></p>
+        <button type="button" id="painting-next" aria-label="Next painting">Next</button>
+      </nav>
+    </div>
+    <div id="painting-content" class="flex flex-col md:flex-row">
+    <div class="md:w-3/4 w-full p-4 flex flex-col items-center justify-center gap-3">
+      <img id="softbox-img" alt="" class="w-auto h-auto object-contain rounded" style="max-height: 70vh; max-width: 100%;" />
+      <div id="softbox-images" class="image-thumbnails" role="group" aria-label="Painting images"></div>
+    </div>
+    <div class="md:w-1/4 w-full p-6 flex flex-col gap-2">
+      <h2 class="text-2xl font-bold mb-2" id="softbox-name"></h2>
+      <p><strong>Medium:</strong> <span id="softbox-medium"></span></p>
+      <p><strong>Dimensions:</strong> <span id="softbox-dimensions"></span></p>
+      <p><strong>Date:</strong> <span id="softbox-date"></span></p>
+      <p><strong>Author:</strong> <span id="softbox-author"></span></p>
+      <p id="softbox-status" class="font-semibold"></p>
+      <p class="mt-4" id="softbox-text"></p>
+    </div>
+    </div>
+  </div>
+</dialog>
+
+<script>
+  import { decryptArtImage } from '../utils/art-crypto.js';
+  import { matchesArt, verifyArtPassword } from '../utils/art-access.js';
+  document.addEventListener('DOMContentLoaded', () => {
+    const controls = document.getElementById('gallery-controls')!;
+    const cards = Array.from(document.querySelectorAll<HTMLElement>('.art-card'));
+    const checks = Array.from(document.querySelectorAll<HTMLInputElement>('#medium-options input'));
+    const statusFilter = document.querySelector<HTMLSelectElement>('#art-status')!;
+    const order = document.querySelector<HTMLSelectElement>('#art-order')!;
+    const passwordForm = document.querySelector<HTMLFormElement>('#private-form')!;
+    const passwordInput = document.querySelector<HTMLInputElement>('#private-password')!;
+    const message = document.getElementById('private-message')!;
+    const toggle = document.getElementById('private-toggle')!;
+    const params = new URLSearchParams(location.search);
+    let unlocked = false;
+    const decrypted = new Map<string, string>();
+    const imageSource = (src: string) => decrypted.get(src) || src;
+    const initialMediums = params.has('medium') ? params.getAll('medium') : [controls.dataset.medium];
+    checks.forEach(check => check.checked = initialMediums.includes(check.value));
+    statusFilter.value = ['sold', 'available'].includes(params.get('status') || '') ? params.get('status')! : '';
+    order.value = params.get('order') === 'oldest' ? 'oldest' : 'newest';
+
+    function render(updateUrl = false) {
+      const selected = checks.filter(check => check.checked).map(check => check.value);
+      const sorted = [...cards].sort((a, b) => {
+        const left = JSON.parse(a.dataset.art!);
+        const right = JSON.parse(b.dataset.art!);
+        return (right.year - left.year || right.month - left.month) * (order.value === 'oldest' ? -1 : 1);
+      });
+      let count = 0;
+      const limit = Number(controls.dataset.limit) || Infinity;
+      for (const card of sorted) {
+        const art = JSON.parse(card.dataset.art!);
+        const match = matchesArt(art, selected, statusFilter.value, unlocked);
+        card.hidden = !match || count >= limit;
+        if (match) count++;
+        if (!card.hidden) {
+          const image = card.querySelector<HTMLImageElement>('img')!;
+          if (!image.getAttribute('src')) image.src = imageSource(image.dataset.src!);
+        }
+        card.parentElement!.append(card);
+      }
+      document.getElementById('medium-count')!.textContent = selected.length ? String(selected.length) : 'All';
+      document.getElementById('gallery-count')!.textContent = count ? `${Math.min(count, limit)} painting${Math.min(count, limit) === 1 ? '' : 's'}` : 'No paintings match these filters.';
+      if (updateUrl) {
+        const url = new URL(location.href);
+        url.pathname = location.pathname.startsWith('/art/') ? '/art' : location.pathname;
+        url.searchParams.delete('medium');
+        selected.forEach(value => url.searchParams.append('medium', value));
+        for (const [key, value] of [['status', statusFilter.value], ['order', order.value === 'oldest' ? 'oldest' : '']]) {
+          if (value) url.searchParams.set(key, value); else url.searchParams.delete(key);
+        }
+        history.replaceState(null, '', url);
+      }
+    }
+    checks.forEach(check => check.addEventListener('change', () => render(true)));
+    [statusFilter, order].forEach(select => select.addEventListener('change', () => render(true)));
+    document.getElementById('clear-mediums')!.onclick = () => { checks.forEach(check => check.checked = false); render(true); };
+    document.querySelector<HTMLInputElement>('#medium-search')!.addEventListener('input', event => {
+      const query = (event.target as HTMLInputElement).value.trim().toLowerCase();
+      checks.forEach(check => check.parentElement!.hidden = !check.value.toLowerCase().includes(query));
+      document.getElementById('no-mediums')!.hidden = checks.some(check => !check.parentElement!.hidden);
+    });
+    const details = document.querySelector<HTMLDetailsElement>('#medium-filter')!;
+    document.addEventListener('click', event => { if (!details.contains(event.target as Node)) details.open = false; });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') { details.open = false; passwordForm.hidden = true; } });
+    toggle.onclick = () => {
+      if (unlocked) {
+        unlocked = false;
+        decrypted.forEach(url => URL.revokeObjectURL(url));
+        decrypted.clear();
+        cards.filter(card => JSON.parse(card.dataset.art!).visibility === 'private').forEach(card => card.querySelector('img')!.removeAttribute('src'));
+        toggle.textContent = 'Unlock private';
+        closeViewer();
+        render();
+      } else {
+        passwordForm.hidden = !passwordForm.hidden;
+        if (!passwordForm.hidden) passwordInput.focus();
+      }
+    };
+    async function unlock(password: string) {
+      const submit = passwordForm.querySelector<HTMLButtonElement>('button')!;
+      submit.disabled = true;
+      message.textContent = 'Checking password…';
+      try {
+        if (!await verifyArtPassword(password)) { message.textContent = 'Incorrect password.'; return; }
+        const pending = new Map<string, string>();
+        try {
+          for (const card of cards) {
+            const art = JSON.parse(card.dataset.art!);
+            if (art.visibility !== 'private') continue;
+            for (const src of [art.heroImage, ...(art.closeups || []).map((photo: { src: string }) => photo.src)]) {
+              if (!src.endsWith('.enc')) throw new Error('Private images need encryption first.');
+              if (pending.has(src)) continue;
+              const response = await fetch(src);
+              if (!response.ok) throw new Error('Could not load a private image.');
+              pending.set(src, URL.createObjectURL(await decryptArtImage(await response.text(), password)));
+            }
+          }
+        } catch (error) {
+          pending.forEach(url => URL.revokeObjectURL(url));
+          throw error;
+        }
+        pending.forEach((url, src) => decrypted.set(src, url));
+        unlocked = true;
+        passwordInput.value = '';
+        passwordForm.hidden = true;
+        toggle.textContent = 'Lock private';
+        render();
+      } catch {
+        message.textContent = 'Could not decrypt private paintings. Check that they are encrypted with this password and use HTTPS.';
+        passwordForm.hidden = false;
+      } finally { submit.disabled = false; }
+    }
+    passwordForm.addEventListener('submit', event => { event.preventDefault(); void unlock(passwordInput.value); });
+    render();
+    void (async () => {
+      const fragment = new URLSearchParams(location.hash.slice(1));
+      const password = fragment.get('password') || params.get('password');
+      if (password) {
+        // Remove URL credentials immediately; fragments are preferred because servers never receive them.
+        const url = new URL(location.href);
+        url.searchParams.delete('password');
+        fragment.delete('password');
+        url.hash = fragment.toString();
+        history.replaceState(null, '', url);
+        await unlock(password);
+        if (!unlocked) passwordForm.hidden = false;
+      }
+    })();
+    const images = document.querySelectorAll<HTMLImageElement>('.art-image');
+    const softbox = document.querySelector<HTMLDialogElement>('#softbox')!;
+    const closeBtn = document.querySelector<HTMLButtonElement>('#softbox-close')!;
+    const img = document.querySelector<HTMLImageElement>('#softbox-img')!;
+    const thumbnails = document.getElementById('softbox-images')!;
+    const previous = document.querySelector<HTMLButtonElement>('#painting-previous')!;
+    const next = document.querySelector<HTMLButtonElement>('#painting-next')!;
+    const content = document.getElementById('painting-content')!;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let slide: Animation | undefined;
+    let moving = false;
+    let navigationVersion = 0;
+    let activeCard: HTMLElement | undefined;
+    let scrollOverflow = '';
+
+    function closeViewer() {
+      softbox.close();
+    }
+    function showPainting(card: HTMLElement) {
+      const visible = Array.from(document.querySelectorAll<HTMLElement>('.art-card')).filter(item => !item.hidden);
+      if (!visible.includes(card)) return;
+      activeCard = card;
+      const data = JSON.parse(card.dataset.art!);
+      const photos = [{ src: data.heroImage, alt: data.name }, ...(data.closeups || [])];
+      img.src = imageSource(photos[0].src);
+      img.alt = photos[0].alt;
+      for (const field of ['name', 'medium', 'dimensions', 'author', 'text', 'status']) {
+        document.getElementById(`softbox-${field}`)!.textContent = data[field] || '';
+      }
+      document.getElementById('softbox-date')!.textContent = `${data.year}/${data.month}`;
+      thumbnails.replaceChildren();
+      thumbnails.hidden = photos.length < 2;
+      photos.forEach((photo, index) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('aria-label', index === 0 ? 'Main image' : photo.alt);
+        button.setAttribute('aria-pressed', String(index === 0));
+        const thumbnail = document.createElement('img');
+        thumbnail.src = imageSource(photo.src);
+        thumbnail.alt = '';
+        thumbnail.loading = 'lazy';
+        button.append(thumbnail);
+        button.onclick = () => {
+          img.src = imageSource(photo.src);
+          img.alt = photo.alt;
+          thumbnails.querySelectorAll('button').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+        };
+        thumbnails.append(button);
+      });
+      const position = visible.indexOf(card);
+      previous.disabled = next.disabled = visible.length < 2;
+      document.getElementById('painting-position')!.textContent = `${position + 1} of ${visible.length}`;
+      if (!softbox.open) {
+        scrollOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        softbox.showModal();
+      }
+    }
+    async function movePainting(direction: number) {
+      if (moving) return;
+      // Read DOM order after filtering/sorting; hidden and locked paintings never enter the carousel.
+      const visible = Array.from(document.querySelectorAll<HTMLElement>('.art-card')).filter(card => !card.hidden);
+      if (visible.length < 2) { content.style.transform = ''; return; }
+      const position = visible.indexOf(activeCard!);
+      const target = visible[(position + direction + visible.length) % visible.length];
+      if (reducedMotion.matches) { content.style.transform = ''; showPainting(target); return; }
+      moving = true;
+      const version = ++navigationVersion;
+      try {
+        slide?.cancel();
+        slide = content.animate([
+          { transform: content.style.transform || 'translateX(0)', opacity: 1 },
+          { transform: `translateX(${-direction * 100}%)`, opacity: 0 },
+        ], { duration: 140, easing: 'ease-in', fill: 'forwards' });
+        await slide.finished;
+        if (version !== navigationVersion || !softbox.open) return;
+        showPainting(target);
+        content.style.transform = '';
+        slide.cancel();
+        slide = content.animate([
+          { transform: `translateX(${direction * 100}%)`, opacity: 0 },
+          { transform: 'translateX(0)', opacity: 1 },
+        ], { duration: 180, easing: 'ease-out' });
+        await slide.finished;
+      } catch { /* Closing the viewer cancels the active animation. */ }
+      finally {
+        if (version === navigationVersion) { slide?.cancel(); slide = undefined; moving = false; content.style.transform = ''; }
+      }
+    }
+    previous.onclick = () => movePainting(-1);
+    next.onclick = () => movePainting(1);
+    closeBtn.onclick = closeViewer;
+    softbox.addEventListener('close', () => {
+      navigationVersion++;
+      slide?.cancel();
+      slide = undefined;
+      moving = false;
+      content.style.transform = '';
+      document.body.style.overflow = scrollOverflow;
+      img.removeAttribute('src');
+      thumbnails.replaceChildren();
+      activeCard = undefined;
+    });
+    softbox.addEventListener('click', event => { if (event.target === softbox) closeViewer(); });
+    softbox.addEventListener('keydown', event => {
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        // Leave thumbnail button navigation alone while the visitor is choosing a close-up.
+        if (thumbnails.contains(event.target as Node)) return;
+        event.preventDefault();
+        movePainting(event.key === 'ArrowLeft' ? -1 : 1);
+      }
+    });
+    let touchStart: { x: number; y: number } | undefined;
+    softbox.addEventListener('touchstart', event => {
+      // Keep buttons and the horizontally scrolling close-up strip independent of painting swipes.
+      if (moving) return;
+      slide?.cancel();
+      if ((event.target as Element).closest('button, a, #softbox-images')) { touchStart = undefined; return; }
+      touchStart = event.touches.length === 1 ? { x: event.touches[0].clientX, y: event.touches[0].clientY } : undefined;
+    }, { passive: true });
+    softbox.addEventListener('touchmove', event => {
+      if (event.touches.length !== 1) { touchStart = undefined; content.style.transform = ''; return; }
+      if (!touchStart) return;
+      const dx = event.touches[0].clientX - touchStart.x;
+      const dy = event.touches[0].clientY - touchStart.y;
+      // Claim deliberate horizontal swipes while keeping vertical scrolling and pinch zoom native.
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.5 && event.cancelable) {
+        event.preventDefault();
+        if (!reducedMotion.matches && !next.disabled) content.style.transform = `translateX(${Math.max(-160, Math.min(160, dx))}px)`;
+      }
+    }, { passive: false });
+    softbox.addEventListener('touchend', event => {
+      if (!touchStart || !event.changedTouches.length) return;
+      const dx = event.changedTouches[0].clientX - touchStart.x;
+      const dy = event.changedTouches[0].clientY - touchStart.y;
+      if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) void movePainting(dx < 0 ? 1 : -1);
+      else {
+        if (content.style.transform && !reducedMotion.matches) {
+          slide = content.animate([{ transform: content.style.transform }, { transform: 'translateX(0)' }], { duration: 160, easing: 'ease-out' });
+        }
+        content.style.transform = '';
+      }
+      touchStart = undefined;
+    }, { passive: true });
+    softbox.addEventListener('touchcancel', () => { touchStart = undefined; content.style.transform = ''; });
+    images.forEach(image => {
+      image.tabIndex = 0;
+      image.setAttribute('role', 'button');
+      image.setAttribute('aria-haspopup', 'dialog');
+      image.onclick = () => showPainting(image.closest<HTMLElement>('.art-card')!);
+      image.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); image.click(); }
+      });
+    });
+  });
+</script>
+
+<style>
+  #softbox { overflow-x: hidden; }
+  #painting-content { overflow-wrap: anywhere; }
+  #softbox::backdrop { background: #000b; }
+  .image-thumbnails { display: flex; gap: .5rem; max-width: 100%; overflow-x: auto; padding: .25rem; }
+  .image-thumbnails :global(button) { flex-shrink: 0; border: 2px solid transparent; border-radius: .375rem; padding: .2rem; }
+  .image-thumbnails :global(button[aria-pressed='true']) { border-color: #3b82f6; }
+  .image-thumbnails :global(img) { width: 4rem; height: 4rem; object-fit: cover; border-radius: .25rem; }
+  .viewer-toolbar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .75rem; border-bottom: 1px solid #737373; }
+  .painting-navigation { display: flex; align-items: center; justify-content: space-between; gap: .5rem; width: 100%; }
+  .viewer-close-row { display: flex; justify-content: flex-end; padding-bottom: .5rem; }
+  #softbox-close { background: white; color: #171717; display: grid; place-items: center; flex-shrink: 0; width: 2.75rem; height: 2.75rem; font-size: 1.75rem; border-radius: .5rem; }
+  #softbox-close:hover { background: #e5e5e5; }
+  .painting-navigation button { border: 1px solid #737373; border-radius: .5rem; padding: .65rem; font-size: .875rem; }
+  .painting-navigation button:disabled { opacity: .5; cursor: default; }
+  [hidden] { display: none !important; }
+  .filter-row { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-bottom: .75rem; }
+  details { position: relative; }
+  summary, select, #private-toggle, #private-form button { border: 1px solid #737373; border-radius: .5rem; padding: .65rem .75rem; cursor: pointer; background: transparent; font-size: .875rem; }
+  summary { list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  summary::after { content: '⌄'; margin-left: .75rem; }
+  #medium-count { margin-left: .5rem; opacity: .7; }
+  .select-filter { display: flex; align-items: center; gap: .5rem; font-size: .875rem; }
+  select { appearance: none; padding-right: 1.7rem; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23737373' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right .4rem center; }
+  option { color: #171717; background: white; }
+  .medium-options { position: absolute; top: calc(100% + .5rem); left: 0; z-index: 20; width: 16rem; padding: 1rem; border: 1px solid #737373; border-radius: .5rem; background: white; color: #171717; box-shadow: 0 8px 24px #0003; }
+  .medium-options > label { font-size: .875rem; }
+  input[type='search'], input[type='password'] { width: 100%; padding: .5rem; border: 1px solid #737373; border-radius: .375rem; background: transparent; }
+  #medium-options { max-height: 18rem; overflow-y: auto; }
+  .medium-option { display: flex; gap: .6rem; align-items: center; padding: .5rem 0; cursor: pointer; }
+  #clear-mediums { text-decoration: underline; font-size: .875rem; margin: .5rem 0; }
+  #private-form { margin: 1rem 0; max-width: 28rem; }
+  .password-row { display: flex; gap: .5rem; margin: .5rem 0; }
+  :global(.dark) .medium-options { background: #262626; color: #d4d4d4; }
+  :focus-visible { outline: 2px solid #3b82f6; outline-offset: 3px; }
+</style>
